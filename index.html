@@ -1,0 +1,466 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>ASCII Shader Player – WebGL2</title>
+<style>
+  html,body { height:100%; margin:0; background:#000; color:#0ff; font-family: monospace; }
+  #container { display:flex; flex-direction:column; height:100vh; }
+  #canvaswrap { flex:1; display:flex; align-items:center; justify-content:center; background:#000; }
+  canvas { max-width:100%; max-height:100%; background:#000; }
+  #controls { height:92px; padding:8px; box-sizing:border-box; display:flex; flex-wrap: wrap; align-items:center; gap:8px; background:rgba(0,0,0,0.6); }
+  .left, .center, .right { display:flex; align-items:center; gap:8px; }
+  .center { flex:1; justify-content:center; }
+  label { color:#9ff; }
+  input[type=range] { width:160px; }
+  select { background:#111; color:#9ff; border:1px solid #333; padding:4px; }
+  button { background:#111; color:#9ff; border:1px solid #333; padding:6px 8px; cursor:pointer; }
+  #status { color:#6f9; margin-left:8px; font-size:12px; }
+  .small { font-size:12px; color:#9bf; }
+</style>
+</head>
+<body>
+<div id="container">
+  <div id="canvaswrap">
+    <canvas id="glcanvas" width="1280" height="720"></canvas>
+  </div>
+  <div id="controls">
+    <div class="left">
+      <button id="btnPlay">Play</button>
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="1.0">
+      <span id="time" class="small">00:00:00 / 00:00:00</span>
+      <input id="scrub" type="range" min="0" max="0" step="0.01" value="0">
+      <input id="file" type="file" accept="video/*">
+      <button id="btnFull">Fullscreen</button>
+      <span id="status">Ready</span>
+    </div>
+    <div class="center">
+      <label>Color:</label>
+      <select id="quant">
+        <option value="6" selected>~8bit</option>
+        <option value="40">~16bit</option>
+        <option value="256">true color</option>
+      </select>
+      <label style="margin-left:12px">Atlas Floor:</label>
+      <input id="minChar" type="range" min="0" max="63" step="1" value="0">
+      <span id="minCharVal" class="small">0</span>
+      <label style="margin-left:12px">Brightness:</label>
+      <input id="brightness" type="range" min="0" max="3" step="0.01" value="1.0">
+      <span id="brightnessLabel" class="small">1.00</span>
+      <label style="margin-left:12px">Resolution:</label>
+      <select id="presetCols">
+        <option>80</option><option>120</option><option selected>160</option><option>200</option>
+      </select>
+      <label style="margin-left:12px">Columns:</label>
+      <input id="cols" type="range" min="40" max="400" step="1" value="160">
+      <span id="colsLabel" class="small">160</span>
+    </div>
+    <div class="right">
+      <label class="small">MaxCols:</label><span id="maxCols" class="small">-</span>
+      <label class="small">GlyphPx:</label><span id="glyphPx" class="small">-</span>
+    </div>
+  </div>
+</div>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+precision mediump float;
+in vec2 p;
+out vec2 vUV;
+void main(){ vUV = (p + 1.0) * 0.5; vUV.y = 1.0 - vUV.y; gl_Position = vec4(p,0,1); }
+</script>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUV;
+out vec4 outColor;
+uniform sampler2D videoTex;
+uniform sampler2D fontTex;
+uniform ivec2 uFontTexSize;
+uniform int uPadPx;
+uniform float cols;
+uniform vec2 resolution;
+uniform float quantLevels;
+uniform int glyphs;
+uniform float brightness;
+uniform int idxFloor;
+
+float luma(vec3 c){ return dot(c, vec3(0.299,0.587,0.114)); }
+//float luma(vec3 c){ return dot(c, vec3(0.333,0.333,0.333)); }
+
+
+void main(){
+  float cellW = resolution.x / max(1.0, cols);
+  float rowsF = floor(resolution.y / cellW);
+  vec2 cellCount = vec2(cols, max(1.0, rowsF));
+  vec2 cell = floor(vUV * cellCount);
+  vec2 uv = (cell + 0.5) / cellCount;
+  vec3 pix = texture(videoTex, uv).rgb;
+  pix = floor(pix * quantLevels) / max(1.0, quantLevels);
+  float bright = luma(pix);
+  float total = float(glyphs * glyphs);
+  float idxF = floor(bright * (total - 1.0));
+  int idx = int(idxF);
+  idx = idx + idxFloor;  // Add floor offset
+  idx = clamp(idx, 0, int(total) - 1);  // Keep in bounds
+  int colIdx = idx % glyphs;
+  int rowIdx = idx / glyphs;
+  vec2 charUV = fract(vUV * cellCount);
+  int g = glyphs;
+  int cellPxX = (uFontTexSize.x - (g + 1) * uPadPx) / g;
+  int cellPxY = (uFontTexSize.y - (g + 1) * uPadPx) / g;
+  int originX = uPadPx + colIdx * (cellPxX + uPadPx);
+  int originY = uPadPx + rowIdx * (cellPxY + uPadPx);
+  int texelX = originX + int(floor(charUV.x * float(cellPxX)));
+  int texelY = originY + int(floor(charUV.y * float(cellPxY)));
+  texelX = clamp(texelX, 0, uFontTexSize.x - 1);
+  texelY = clamp(texelY, 0, uFontTexSize.y - 1);
+  ivec2 tc = ivec2(texelX, texelY);
+  vec4 gpx = texelFetch(fontTex, tc, 0);
+  float glyph = gpx.r;
+  vec3 base = pix;
+  vec3 final = base * glyph;
+  final *= brightness;
+  final = clamp(final, 0.0, 1.0);
+  float alpha = glyph;
+  outColor = vec4(final, alpha);
+}
+</script>
+
+<script>
+(async function(){
+  const canvas = document.getElementById('glcanvas');
+  const gl = canvas.getContext('webgl2');
+  if(!gl){ alert('WebGL2 required'); return; }
+  const btnPlay = document.getElementById('btnPlay');
+  const file = document.getElementById('file');
+  const volume = document.getElementById('volume');
+  const timeLabel = document.getElementById('time');
+  const scrub = document.getElementById('scrub');
+  const colsSlider = document.getElementById('cols');
+  const colsLabel = document.getElementById('colsLabel');
+  const preset = document.getElementById('presetCols');
+  const quant = document.getElementById('quant');
+  const minCharSlider = document.getElementById('minChar');
+  const minCharVal = document.getElementById('minCharVal');
+  const brightness = document.getElementById('brightness');
+  const brightnessLabel = document.getElementById('brightnessLabel');
+  const maxColsLabel = document.getElementById('maxCols');
+  const glyphPxLabel = document.getElementById('glyphPx');
+  const status = document.getElementById('status');
+  const btnFull = document.getElementById('btnFull');
+
+  const video = document.createElement('video');
+  video.crossOrigin = "anonymous";
+  video.muted = false;
+  video.loop = true;
+  video.playsInline = true;
+  video.volume = Number(volume.value);
+
+  function formatTime(t) {
+    if (!isFinite(t) || t < 0) return "00:00:00";
+    const hours = Math.floor(t / 3600);
+    const mins  = Math.floor((t % 3600) / 60);
+    const secs  = Math.floor(t % 60);
+    const pad = n => String(n).padStart(2, "0");
+    return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+
+  function compile(id, type){
+    const src = document.getElementById(id).textContent.replace(/^\s+/, '');
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)){
+      console.error(gl.getShaderInfoLog(sh));
+      throw new Error('Shader compile error');
+    }
+    return sh;
+  }
+
+  const vs = compile('vs', gl.VERTEX_SHADER);
+  const fs = compile('fs', gl.FRAGMENT_SHADER);
+  const pr = gl.createProgram();
+  gl.attachShader(pr, vs);
+  gl.attachShader(pr, fs);
+  gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr, gl.LINK_STATUS)){
+    console.error(gl.getProgramInfoLog(pr)); throw new Error('Link error');
+  }
+  gl.useProgram(pr);
+
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  const verts = new Float32Array([-1,-1, 1,-1, -1,1, 1,1]);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  const pLoc = gl.getAttribLocation(pr, 'p');
+  gl.enableVertexAttribArray(pLoc);
+  gl.vertexAttribPointer(pLoc, 2, gl.FLOAT, false, 0, 0);
+
+  const loc = {
+    videoTex: gl.getUniformLocation(pr,'videoTex'),
+    fontTex: gl.getUniformLocation(pr,'fontTex'),
+    uFontTexSize: gl.getUniformLocation(pr,'uFontTexSize'),
+    uPadPx: gl.getUniformLocation(pr,'uPadPx'),
+    cols: gl.getUniformLocation(pr,'cols'),
+    resolution: gl.getUniformLocation(pr,'resolution'),
+    quantLevels: gl.getUniformLocation(pr,'quantLevels'),
+    glyphs: gl.getUniformLocation(pr,'glyphs'),
+    idxFloor: gl.getUniformLocation(pr,'idxFloor'),
+    brightness: gl.getUniformLocation(pr, 'brightness'),
+  };
+
+  const tVideo = gl.createTexture();
+  const tFont = gl.createTexture();
+
+  const atlases = [
+    {'size':512,'path':'atlas_ascii_512_8x8_pad4.png', 'pad':4},
+  ];
+
+  function loadImage(path){ return new Promise((res,rej)=>{
+    const img = new Image(); 
+    img.src = path; 
+    img.onload = ()=>res(img); 
+    img.onerror=(e)=>{ console.warn('img err',path,e); res(null); }; 
+    img.crossOrigin='anonymous';
+  });}
+
+  const atlasImgs = { };
+  for(const a of atlases){
+    const img = await loadImage(a.path);
+    if(img) atlasImgs[a.size] = img;
+  }
+  
+  // Use the largest available atlas
+  let currentAtlas = null;
+  for(const a of atlases.reverse()) {
+    if(atlasImgs[a.size]) {
+      currentAtlas = a;
+      break;
+    }
+  }
+  
+  if(!currentAtlas) {
+    status.textContent = 'Error: No atlas images found!';
+    console.error('No atlas images loaded');
+  }
+
+  function bindFontAtlas(size){
+    const img = atlasImgs[size];
+    if(!img) return;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tFont);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.uniform2i(loc.uFontTexSize, img.width, img.height);
+    gl.uniform1i(loc.uPadPx, currentAtlas.pad);
+    gl.uniform1i(loc.fontTex, 1);
+    //gl.uniform1f(loc.brightness, 1.0); // value < 1.0 = darker, value > 1.0 = brighter
+    console.log(`Bound atlas: ${size}px, pad: ${currentAtlas.pad}`);
+  }
+  
+  if(currentAtlas) {
+    bindFontAtlas(currentAtlas.size);
+  }
+
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, tVideo);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.uniform1i(loc.videoTex, 0);
+  
+  // Set glyphs to 16 (16x16 grid)
+  gl.uniform1i(loc.glyphs, 8);
+
+  let MIN_GLYPH_PX = 6;
+  let uploadRate = 12; // 12 FPS for upload/playback rate
+  let lastUpload = 0;
+
+  function resizeForDPR(){
+    const DPR = Math.min(window.devicePixelRatio||1, 2);
+    const cssW = canvas.clientWidth || 1280;
+    const cssH = canvas.clientHeight || 720;
+    const targetW = Math.round(cssW * DPR);
+    const targetH = Math.round(cssH * DPR);
+    if(canvas.width !== targetW || canvas.height !== targetH){
+      canvas.width = targetW; canvas.height = targetH;
+      gl.viewport(0,0,canvas.width,canvas.height);
+      gl.uniform2f(loc.resolution, canvas.width, canvas.height);
+    }
+  }
+
+  function glyphPixelsForCols(cols){
+    const srcW = Math.min(video.videoWidth||canvas.width, canvas.width);
+    return srcW / Math.max(1, cols);
+  }
+  function maxColsForCurrentSource(){
+    const srcW = Math.min(video.videoWidth||canvas.width, canvas.width);
+    return Math.max(1, Math.floor(srcW / MIN_GLYPH_PX));
+  }
+  function updateColumnsLimits(){
+    const allowed = maxColsForCurrentSource();
+    document.getElementById('maxCols').textContent = allowed;
+    const cur = parseInt(colsSlider.value,10)||1;
+    if(cur>allowed){ colsSlider.value = allowed; }
+    document.getElementById('glyphPx').textContent = glyphPixelsForCols(parseInt(colsSlider.value,10)||1).toFixed(2);
+    colsLabel.textContent = colsSlider.value;
+  }
+
+  // Create a single offscreen canvas for video texture upload
+  const offscreen = document.createElement('canvas');
+  const offctx = offscreen.getContext('2d', { willReadFrequently: false });
+  offctx.imageSmoothingEnabled = true;
+
+  function uploadVideoTexture(now){
+    if(!video || video.readyState < video.HAVE_CURRENT_DATA) return;
+    if(now - lastUpload < (1000/uploadRate)) return;
+    lastUpload = now;
+
+    // Calculate same values as shader
+    const cols = Number(colsSlider.value);
+    const cellWidth = canvas.width / cols;
+    const rows = Math.floor(canvas.height / cellWidth);
+  
+    // Now use cols and rows for offscreen canvas sizing
+    if(offscreen.width !== cols || offscreen.height !== rows) {
+      offscreen.width = cols;
+      offscreen.height = rows;
+    }
+    // Draw the video scaled down to fit the tiny canvas
+    offctx.drawImage(video, 0, 0, cols, rows);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tVideo);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offscreen);
+  }
+
+  function frame(now){
+    uploadVideoTexture(now || performance.now());
+    gl.uniform1f(loc.cols, Number(colsSlider.value));
+    gl.uniform1f(loc.quantLevels, Number(quant.value));
+    gl.uniform1i(loc.idxFloor, Number(minCharSlider.value));
+    gl.uniform1f(loc.brightness, Number(brightness.value));
+    brightnessLabel.textContent = Number(brightness.value).toFixed(2);
+    // REMOVED: Don't overwrite atlas settings here
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    requestAnimationFrame(frame);
+  }
+
+  preset.addEventListener('change', ()=>{
+    colsSlider.value = preset.value;
+    updateColumnsLimits();
+  });
+
+  colsSlider.addEventListener('input', updateColumnsLimits);
+  
+  btnFull.addEventListener('click', ()=>{
+    if(document.fullscreenElement) document.exitFullscreen(); else canvas.requestFullscreen();
+  });
+
+  file.addEventListener('change', (e)=>{
+    const f = e.target.files[0];
+    if(!f) return;
+    const url = URL.createObjectURL(f);
+    video.preload = 'auto'; // Changed from 'metadata' to 'auto' for better loading
+    video.src = url;
+    video.currentTime = 0;
+    video.onloadedmetadata = async ()=>{
+      resizeForDPR();
+      updateColumnsLimits();
+      status.textContent = 'Video loaded';
+      timeLabel.textContent = `${formatTime(0)} / ${formatTime(video.duration || 0)}`;
+      scrub.min = 0;
+      scrub.max = video.duration || 0;
+      scrub.value = 0;
+      try {
+        video.muted = true;
+        await video.play();
+        video.muted = false;
+        video.volume = Number(volume.value);
+        btnPlay.textContent = 'Pause';
+      } catch (err) {
+        btnPlay.textContent = 'Play';
+        console.warn('Autoplay failed:', err);
+      }
+    };
+    video.onerror = () => {
+      status.textContent = 'Decode error – please re-encode (H.264/AAC or VP9/Opus).';
+      console.warn('Video decode error');
+    };
+    video.load();
+  });
+
+  btnPlay.addEventListener('click', async ()=>{
+    if(!video.src){ alert('Load a video file first'); return; }
+    if (video.paused) { await video.play(); } else { video.pause(); }
+  });
+  
+  video.addEventListener('play',  () => { btnPlay.textContent = 'Pause'; });
+  video.addEventListener('pause', () => { btnPlay.textContent = 'Play';  });
+  volume.addEventListener('input', () => { video.volume = Number(volume.value); });
+
+  let scrubbing = false;
+  video.addEventListener('timeupdate', () => {
+    if (!isFinite(video.duration)) return;
+    timeLabel.textContent = `${formatTime(video.currentTime || 0)} / ${formatTime(video.duration || 0)}`;
+    if (!scrubbing) {
+      scrub.value = video.currentTime || 0;
+    }
+  });
+
+  scrub.addEventListener('input', () => {
+    scrubbing = true;
+    const t = Number(scrub.value) || 0;
+    timeLabel.textContent = `${formatTime(t)} / ${formatTime(video.duration || 0)}`;
+  });
+
+  scrub.addEventListener('change', () => {
+    const t = Number(scrub.value) || 0;
+    video.currentTime = t;
+    scrubbing = false;
+  });
+
+  minCharSlider.addEventListener('input', () => {
+  minCharVal.textContent = minCharSlider.value;
+  });
+
+  // Initial atlas load for display before video loads
+  const atlasOrder = ['atlas_ascii_512_8x8_pad4.png'];
+  let img = null;
+  for(const p of atlasOrder){ 
+    img = await loadImage(p);
+    if(img) break; 
+  }
+  
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, tFont);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  if(img){
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  } else {
+    const pix = new Uint8Array([255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255]);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,2,2,0,gl.RGBA,gl.UNSIGNED_BYTE,pix);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  }
+  gl.uniform1i(loc.fontTex, 1);
+  gl.uniform1i(loc.videoTex, 0);
+
+  resizeForDPR();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
